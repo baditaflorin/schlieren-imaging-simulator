@@ -1,7 +1,7 @@
 import { CpuDensitySolver, scenarioIndex } from "./densityField";
 import type { DensitySolver, SimulationParams } from "./types";
 
-const shader = `
+export const densityShader = `
 struct Params {
   time: f32,
   dt: f32,
@@ -62,10 +62,10 @@ fn fieldAt(pos: vec2<f32>) -> f32 {
 
   if (params.scenario < 2.5) {
     let streamX = saturate((x + 0.92) / 1.86);
-    let active = smoothstep(-0.94, -0.78, x);
+    let pipeMask = smoothstep(-0.94, -0.78, x);
     let centerline = -0.18 + sin(streamX * 6.0 - params.time * (1.4 + params.flow * 3.4)) * (0.08 + turbulence * 0.08);
     let spread = 0.025 + streamX * (0.18 + params.flow * 0.16);
-    let jet = gaussian(y - centerline, spread) * exp(-streamX * (1.05 - params.flow * 0.35)) * active;
+    let jet = gaussian(y - centerline, spread) * exp(-streamX * (1.05 - params.flow * 0.35)) * pipeMask;
     let pockets = (hash2(floor((x + params.time * 0.15) * 18.0), floor(y * 22.0), params.time) - 0.5) * 0.22;
     return clamp((jet + pockets * jet * turbulence) * strength, -1.0, 1.0);
   }
@@ -163,7 +163,7 @@ class WebGpuDensitySolver implements DensitySolver {
     this.pipeline = device.createComputePipeline({
       layout: "auto",
       compute: {
-        module: device.createShaderModule({ code: shader }),
+        module: device.createShaderModule({ code: densityShader }),
         entryPoint: "main",
       },
     });
@@ -248,10 +248,16 @@ export async function createDensitySolver(
     }
 
     const device = await adapter.requestDevice();
-    return {
-      solver: new WebGpuDensitySolver(device, width, height),
-      message: "WebGPU compute shader active.",
-    };
+    // A shader that does not compile raises no exception: without this scope the
+    // solver would return zeros and the picture would stay empty.
+    device.pushErrorScope("validation");
+    const solver = new WebGpuDensitySolver(device, width, height);
+    const problem = await device.popErrorScope();
+    if (problem) {
+      solver.dispose();
+      throw new Error(problem.message);
+    }
+    return { solver, message: "WebGPU compute shader active." };
   } catch (error) {
     return {
       solver: new CpuDensitySolver(width, height),
